@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Text as Pixels — does rendering context as images actually work?</title>
+<style>
+:root{
+  --bg:#0f1218; --panel:#171b23; --panel2:#1e232d; --ink:#e8ebf2; --muted:#9aa4b6;
+  --line:#2a303c; --accent:#7aa2ff; --good:#57cc8a; --warn:#e6b45f; --bad:#f0745e;
+  --mono:ui-monospace,Menlo,Consolas,monospace;
+}
+@media(prefers-color-scheme:light){
+  :root{--bg:#f6f7f9;--panel:#fff;--panel2:#eef1f6;--ink:#1a1d26;--muted:#5b6474;--line:#e2e6 ec;--accent:#2563eb;--good:#178a4c;--warn:#a86a12;--bad:#c23b22;}
+}
+:root[data-theme="dark"]{--bg:#0f1218;--panel:#171b23;--panel2:#1e232d;--ink:#e8ebf2;--muted:#9aa4b6;--line:#2a303c;--accent:#7aa2ff;--good:#57cc8a;--warn:#e6b45f;--bad:#f0745e;}
+:root[data-theme="light"]{--bg:#f6f7f9;--panel:#fff;--panel2:#eef1f6;--ink:#1a1d26;--muted:#5b6474;--line:#e2e6ec;--accent:#2563eb;--good:#178a4c;--warn:#a86a12;--bad:#c23b22;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:34px 20px 90px}
+h1{font-size:30px;line-height:1.2;margin:0 0 8px;letter-spacing:-.02em}
+.sub{color:var(--muted);font-size:16px;margin:0 0 8px}
+.tldr{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:12px;padding:16px 18px;margin:22px 0}
+.tldr b{color:var(--accent)}
+h2{font-size:20px;margin:34px 0 10px;letter-spacing:-.01em}
+h2 .n{color:var(--accent);font-variant-numeric:tabular-nums;margin-right:8px}
+p{margin:10px 0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:14px 0}
+.muted{color:var(--muted)}
+code{background:var(--panel2);border-radius:5px;padding:1px 6px;font-family:var(--mono);font-size:13.5px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}
+@media(max-width:560px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 15px}
+.card .big{font-size:22px;font-weight:700;letter-spacing:-.01em}
+.card .lbl{color:var(--muted);font-size:13px;margin-top:3px}
+.good{color:var(--good)} .warn{color:var(--warn)} .bad{color:var(--bad)}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14.5px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:12.5px;text-transform:uppercase;letter-spacing:.04em}
+td .src{color:var(--muted);font-size:12.5px}
+.verdict{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin:18px 0}
+.pill{display:inline-block;font-size:12.5px;padding:3px 10px;border-radius:20px;border:1px solid var(--line);margin:2px 6px 2px 0}
+.pill.yes{color:var(--good);border-color:color-mix(in srgb,var(--good) 45%,transparent)}
+.pill.no{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
+ul{margin:10px 0;padding-left:22px} li{margin:6px 0}
+a{color:var(--accent)}
+.foot{margin-top:40px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:16px}
+.srclist{font-size:14px} .srclist li{margin:8px 0}
+.toggle{position:fixed;top:12px;right:12px;background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:20px;padding:6px 12px;font-size:12.5px;cursor:pointer}
+</style>
+</head>
+<body>
+<button class="toggle" onclick="(function(){var r=document.documentElement;var d=(r.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'));r.setAttribute('data-theme',d==='dark'?'light':'dark');})()">◐ theme</button>
+<div class="wrap">
+  <h1>Text as Pixels</h1>
+  <p class="sub">Does rendering your LLM context as <em>images</em> actually work — or just look clever? A look at <b>pxpipe</b> and the research behind it.</p>
+
+  <div class="tldr">
+    <b>TL;DR</b> — The token savings are real (~40–70%) and there are genuine end-to-end benchmarks. But it only holds up for <b>gist</b> tasks (summarizing, reasoning, retrieval). For <b>verbatim</b> content (IDs, hashes, exact code, names) it degrades <em>and fails silently</em> — the model confabulates a plausible-but-wrong value instead of erroring. It's also model-dependent: fine on vision-strong models (Fable 5, GPT 5.6), bad on Opus 4.8. <b>Verdict: a smart cost hack for gist-heavy workloads; not for coding/agentic work where exactness matters.</b>
+  </div>
+
+  <h2><span class="n">1</span>The idea</h2>
+  <p><a href="https://github.com/teamchong/pxpipe" target="_blank">pxpipe</a> is a local proxy that sits between you and Claude. Before your request goes out, it takes the bulky text context — system prompts, tool docs, file dumps, chat history — and <b>renders it as PNG images</b> instead of sending it as text.</p>
+  <p>Why that helps: an image's token cost is fixed by its <b>pixel dimensions</b>, not by how much text is packed into it. So you can cram dense text into an image and pay a flat, low token price. pxpipe measures roughly <code>3.1 chars per image-token</code> vs <code>~1 char per text-token</code> on real Claude Code traffic.</p>
+
+  <h2><span class="n">2</span>The savings are real</h2>
+  <div class="grid">
+    <div class="card"><div class="big good">59–70%</div><div class="lbl">end-to-end cost cut on production traces</div></div>
+    <div class="card"><div class="big">~½</div><div class="lbl">tokens vs plain text (independent academic result)</div></div>
+  </div>
+  <p class="muted">These aren't just marketing numbers — the mechanism is sound and multiple independent groups reproduce the token reduction.</p>
+
+  <h2><span class="n">3</span>Yes, someone did end-to-end benchmarks</h2>
+  <p>This was the real question: does the model still <em>perform</em> once the context is pixels? Both pxpipe and independent researchers ran task benchmarks, not just token counts.</p>
+  <table>
+    <thead><tr><th>Benchmark</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>SWE-bench Lite <span class="src">(pxpipe)</span></td><td>−65% request size, <b>10/10</b> both arms</td></tr>
+      <tr><td>SWE-bench Pro <span class="src">(pxpipe)</span></td><td>−60% size, <b class="warn">14/19 ON vs 15/19 OFF</b> (one task lost)</td></tr>
+      <tr><td>RULER + CNN/DailyMail <span class="src">(arXiv 2510.18279)</span></td><td>~half the tokens, <b>no degradation</b> on retrieval + summarization</td></tr>
+      <tr><td>11 in-context-learning tasks <span class="src">(arXiv 2502.00791)</span></td><td>same accuracy, <b>2.3× fewer</b> tokens</td></tr>
+      <tr><td>PixelPrompt <span class="src">(sinaptik-ai)</span></td><td>38–80% savings, <b>100%</b> on a 125-question set (Opus 4.6)</td></tr>
+      <tr><td>VTCBench <span class="src">(arXiv 2512.15649)</span></td><td>a whole benchmark suite built to test exactly this</td></tr>
+    </tbody>
+  </table>
+
+  <h2><span class="n">4</span>The catch that matters</h2>
+  <div class="panel">
+    <p><b>Gist survives, verbatim doesn't.</b> Summarizing, reasoning over meaning, retrieving the gist — all fine. But asking the model to reproduce an <em>exact</em> string from imaged context is where it breaks.</p>
+    <p>pxpipe's own numbers on exact 12-char hex strings in dense imaged content:</p>
+    <div class="grid">
+      <div class="card"><div class="big warn">13/15</div><div class="lbl">Fable 5</div></div>
+      <div class="card"><div class="big bad">0/15</div><div class="lbl">Opus 4.8</div></div>
+    </div>
+    <p class="bad" style="margin-top:12px"><b>And the misses are silent.</b> The model doesn't error — it fills the gap with something plausible. Their documented example: it recalled a person's name from imaged chat history and got it <em>confidently wrong</em>. You can't tell when it's lying.</p>
+  </div>
+  <p><b>It's also model-dependent.</b> Opus 4.8 and GPT 5.5 misread ~7% of renders and degrade on imaged context; only Fable 5 and GPT 5.6 are good enough to be defaults. pxpipe's own team <b>parked the rendering research</b> as of 2026-07-05, calling the verbatim misses "capacity-bound, not trick-bound" — i.e. a hard resolution limit, not a bug you can patch away.</p>
+
+  <h2><span class="n">5</span>Should you adopt it?</h2>
+  <div class="verdict">
+    <p style="margin-top:0"><b>Good fit</b></p>
+    <span class="pill yes">gist-heavy context</span><span class="pill yes">summarization</span><span class="pill yes">long-doc retrieval</span><span class="pill yes">vision-strong models (Fable 5 / GPT 5.6)</span><span class="pill yes">cost-sensitive, correctness-tolerant</span>
+    <p style="margin-top:16px"><b>Bad fit</b></p>
+    <span class="pill no">agentic coding</span><span class="pill no">exact IDs / hashes / secrets</span><span class="pill no">Opus 4.8</span><span class="pill no">anything where a silent-wrong answer is expensive</span>
+    <p class="muted" style="margin-bottom:0">Silent-wrong on exact data is the worst failure mode for precisely what agents need to be careful about — and you don't get a signal when it happens. If you want to try it, keep byte-exact values (and recent turns) as text, and only image the gist-heavy bulk.</p>
+  </div>
+
+  <h2><span class="n">6</span>Sources</h2>
+  <ul class="srclist">
+    <li><a href="https://github.com/teamchong/pxpipe" target="_blank">github.com/teamchong/pxpipe</a> — the tool + its own benchmarks</li>
+    <li><a href="https://arxiv.org/abs/2510.18279" target="_blank">Text or Pixels? It Takes Half</a> — token efficiency of visual text inputs</li>
+    <li><a href="https://arxiv.org/abs/2502.00791" target="_blank">Vision-centric Token Compression in LLMs</a></li>
+    <li><a href="https://arxiv.org/pdf/2512.15649" target="_blank">VTCBench</a> — benchmark for vision-text compression</li>
+    <li><a href="https://github.com/sinaptik-ai/pixelprompt" target="_blank">PixelPrompt</a> — a second implementation of the same idea</li>
+  </ul>
+
+  <div class="foot">Put together for the SPINY chat, off Yujie's pxpipe share. Numbers pulled from the pxpipe repo (v0.7.1, Jul 2026) and the linked papers.</div>
+</div>
+</body>
+</html>
